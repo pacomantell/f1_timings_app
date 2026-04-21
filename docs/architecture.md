@@ -30,10 +30,17 @@ Cliente Flutter (web/Android/iOS) conectado a servidor FastAPI via WebSocket.
 │                      │              │                        │
 │               OpenF1Client   SignalRIngestor                 │
 │               (Fase 1+)      (Fase 3+)                      │
+│                                                             │
+│  ReplayPlayer ◄─── FastF1 lib (replay histórico 2018+)      │
+│  (Fase 2+)         fastf1_cache/ (50–150 MB/sesión)         │
 └─────────────────────────────────────────────────────────────┘
         │                      │
         ▼                      ▼
   api.openf1.org/v1    livetiming.formula1.com/signalr
+  (2023–hoy)           (solo live)
+
+  FastF1 accede a los streams oficiales de F1 almacenados
+  en los servidores de F1 (cobertura 2018–hoy, post-sesión)
 ```
 
 ## Estructura de directorios
@@ -101,6 +108,30 @@ Flutter timingSocketProvider → StreamProvider<TimingState>
     ▼ rebuild acotado por driverRowProvider.family(driverNumber)
 DriverRow widget (solo reconstruye la fila que cambia)
 ```
+
+## Flujo de datos — Replay histórico
+
+```
+FastF1.get_session(year, event, session_name)
+    │ descarga y cachea datos en fastf1_cache/
+    ▼
+replay_ingestor.load_session() → list[ReplayEvent]
+    │ eventos ordenados por offset_ms (lap_completed, pit_in, pit_out)
+    ▼
+ReplayPlayer (Fase 2)
+    │ sleep(delta_ms / speed_multiplier) entre eventos
+    ▼
+WebSocket /ws/replay/{session_key} → cliente Flutter
+```
+
+## Cobertura de datos históricos
+
+| Fuente     | Cobertura  | Sector times | Uso en el proyecto         |
+|------------|------------|:------------:|----------------------------|
+| FastF1     | 2018–hoy   | Sí           | Replay histórico           |
+| OpenF1     | 2023–hoy   | Sí           | Live timing (Fase 1)       |
+| F1 SignalR | Solo live  | Sí           | Live timing oficial (F3)   |
+| Jolpica    | 1996–hoy   | No           | No usado (sin sectores)    |
 
 ## Decisiones de arquitectura
 

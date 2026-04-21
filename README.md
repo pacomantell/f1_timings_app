@@ -59,6 +59,25 @@ Salida esperada:
 ✓ OpenF1 PoC passed
 ```
 
+### PoC FastF1 — datos históricos pre-2023
+
+```bash
+PYTHONUTF8=1 python scripts/poc_fastf1.py
+# Primera ejecución: descarga ~50-150 MB a fastf1_cache/ (1-2 min)
+# Ejecuciones siguientes: instantáneo (caché local)
+```
+
+Salida esperada:
+```
+-> Cargando 2019 Monaco Q via FastF1...
+✓ 242 vueltas cargadas
+✓ Todos los campos de TimingState presentes
+Top 5 vueltas en Monaco 2019 Q:
+  # 5 VET  Lap 0:10:19.757  |  S1 ...  S2 ...  S3 ...  [SOFT]
+  ...
+✓ FastF1 PoC passed -- datos pre-2023 disponibles desde 2018
+```
+
 ### PoC SignalR oficial (solo durante sesión F1 en vivo)
 
 ```bash
