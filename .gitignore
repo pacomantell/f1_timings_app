@@ -1,0 +1,49 @@
+# Claude Code internal files (agents, plans, memory — not part of the app)
+/.claude
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+*.db
+*.db-shm
+*.db-wal
+
+# FastAPI / uvicorn
+*.log
+
+# Flutter / Dart
+frontend/.dart_tool/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+frontend/.packages
+frontend/build/
+frontend/.pub-cache/
+frontend/pubspec.lock
+frontend/android/.gradle/
+frontend/android/local.properties
+frontend/android/key.properties
+frontend/ios/Flutter/ephemeral/
+frontend/ios/Pods/
+frontend/.idea/
+frontend/*.iml
+frontend/lib/**/*.freezed.dart
+frontend/lib/**/*.g.dart
+
+# Assets (add real fonts manually)
+frontend/assets/fonts/*.ttf
+frontend/assets/fonts/*.otf
+
+# OS
+.DS_Store
+Thumbs.db
