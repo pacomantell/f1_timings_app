@@ -4,16 +4,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../models/timing_state.dart';
 
-const _wsUrl = String.fromEnvironment(
-  'WS_URL',
-  defaultValue: 'ws://localhost:8000/ws/live',
-);
+// Compile-time override via --dart-define=WS_URL=wss://...
+// In production (HTTPS), callers MUST provide a wss:// URL via --dart-define
+// or the browser will block the ws:// connection (mixed-content policy).
+const _wsUrlOverride = String.fromEnvironment('WS_URL', defaultValue: '');
+
+String get _wsUrl {
+  if (_wsUrlOverride.isNotEmpty) return _wsUrlOverride;
+  // Default for local development only.
+  return 'ws://localhost:8000/ws/live';
+}
 
 /// StreamProvider<TimingState> that:
 /// - Connects to the backend WebSocket.
 /// - Parses the envelope {"msg_type": ..., "payload": {...}}.
 /// - Filters out heartbeat messages (only emits on timing_state).
-/// - Reconnects automatically with exponential back-off on error/disconnect.
+/// - Reconnects automatically with exponential back-off on network error.
+/// - Reconnects quickly (1 s) on clean server-initiated disconnects.
 final timingSocketProvider = StreamProvider<TimingState>((ref) {
   final controller = StreamController<TimingState>();
 
@@ -21,7 +28,7 @@ final timingSocketProvider = StreamProvider<TimingState>((ref) {
   StreamSubscription<dynamic>? sub;
   Timer? reconnectTimer;
   bool disposed = false;
-  int retryDelay = 1; // seconds
+  int retryDelay = 1; // seconds — used only for error back-off
 
   void connect() {
     if (disposed) return;
@@ -50,11 +57,12 @@ final timingSocketProvider = StreamProvider<TimingState>((ref) {
         }
       },
       onError: (_) => _scheduleReconnect(),
-      onDone: _scheduleReconnect,
+      onDone: _scheduleReconnectQuick,
       cancelOnError: false,
     );
   }
 
+  // Exponential back-off for network / protocol errors.
   void _scheduleReconnect() {
     if (disposed) return;
     sub?.cancel();
@@ -65,6 +73,18 @@ final timingSocketProvider = StreamProvider<TimingState>((ref) {
         retryDelay = (retryDelay * 2).clamp(1, 30);
         connect();
       }
+    });
+  }
+
+  // Fast reconnect (1 s) for clean server-initiated closes.
+  // Does not double retryDelay so the next error back-off still starts at 1 s.
+  void _scheduleReconnectQuick() {
+    if (disposed) return;
+    sub?.cancel();
+    channel?.sink.close();
+    reconnectTimer?.cancel();
+    reconnectTimer = Timer(const Duration(seconds: 1), () {
+      if (!disposed) connect();
     });
   }
 

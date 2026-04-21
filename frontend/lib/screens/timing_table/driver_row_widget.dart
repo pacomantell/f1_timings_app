@@ -23,10 +23,15 @@ String formatGap(double? value, bool isLeader) {
 }
 
 /// Parses a "#RRGGBB" or "RRGGBB" hex string to a Color.
+/// Logs a debug message (no-op in release builds) when parsing fails.
 Color hexToColor(String hex) {
   final clean = hex.replaceFirst('#', '');
   if (clean.length == 6) {
-    return Color(int.parse('FF$clean', radix: 16));
+    try {
+      return Color(int.parse('FF$clean', radix: 16));
+    } catch (_) {
+      debugPrint('hexToColor: invalid hex value "$hex"');
+    }
   }
   return Colors.grey;
 }

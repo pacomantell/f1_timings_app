@@ -1,3 +1,4 @@
+from pydantic import ConfigDict
 from pydantic_settings import BaseSettings
 
 
@@ -7,8 +8,7 @@ class Settings(BaseSettings):
     sqlite_db_path: str = "f1_timing.db"
     log_level: str = "INFO"
 
-    class Config:
-        env_file = ".env"
+    model_config = ConfigDict(env_file=".env", extra="ignore")
 
 
 settings = Settings()

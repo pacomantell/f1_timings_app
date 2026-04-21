@@ -93,7 +93,10 @@ async def broadcast_loop(aggregator: "StateAggregator", mgr: ConnectionManager, 
             if state is not None:
                 try:
                     payload = json.dumps(
-                        {"msg_type": "timing_state", "payload": state.model_dump(mode="json")}
+                        {
+                            "msg_type": "timing_state",
+                            "payload": state.model_dump(mode="json"),
+                        }
                     )
                     await mgr.broadcast(payload)
                 except Exception:

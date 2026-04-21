@@ -25,8 +25,8 @@ class DriverRow(BaseModel):
     sector_3: SectorTime = SectorTime()
     compound: Literal["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"] | None = None
     tyre_laps: int | None = None
-    drs_active: bool = False
-    in_pit: bool = False
+    drs_active: bool = False  # updated in Phase 3 (SignalR)
+    in_pit: bool = False       # updated in Phase 3 (SignalR)
 
 
 class SessionInfo(BaseModel):
@@ -41,5 +41,5 @@ class SessionInfo(BaseModel):
 class TimingState(BaseModel):
     timestamp: datetime
     session: SessionInfo
-    drivers: list[DriverRow]   # ordenado por posición, siempre 20 entradas
+    drivers: list[DriverRow]   # sorted by position
     msg_type: Literal["timing_state", "semaphore", "heartbeat"] = "timing_state"

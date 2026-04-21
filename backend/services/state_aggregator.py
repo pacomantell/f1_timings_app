@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 from backend.models.timing_state import DriverRow, SessionInfo, SectorTime, TimingState
 from backend.models.raw_event import RawTimingEvent
@@ -270,7 +271,7 @@ class StateAggregator:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _parse_time_str(raw) -> float | None:
+    def _parse_time_str(raw: Any) -> float | None:
         """Parse OpenF1 gap/interval strings to float seconds.
 
         Examples: "+1.234", "1.234", "1 LAP", None, 1.234 (already float)

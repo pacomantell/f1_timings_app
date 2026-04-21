@@ -20,10 +20,16 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
                 resp = await client.get(url, params=params)
                 resp.raise_for_status()
                 elapsed = (time.monotonic() - t0) * 1000
-                logger.info("openf1 GET %s params=%s -> %s in %.0fms", path, params, resp.status_code, elapsed)
+                logger.info(
+                    "openf1 GET %s params=%s -> %s in %.0fms",
+                    path, params, resp.status_code, elapsed,
+                )
                 return resp.json()
             except httpx.HTTPError as exc:
-                logger.warning("openf1 attempt %d/%d failed: %s", attempt, len(_RETRY_DELAYS), exc)
+                logger.warning(
+                    "openf1 attempt %d/%d failed: %s",
+                    attempt, len(_RETRY_DELAYS), exc,
+                )
                 if attempt < len(_RETRY_DELAYS):
                     await asyncio.sleep(delay)
                 else:

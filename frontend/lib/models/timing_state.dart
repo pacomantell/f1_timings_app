@@ -23,6 +23,16 @@ class SectorTime {
   }
 
   @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SectorTime &&
+          value == other.value &&
+          status == other.status;
+
+  @override
+  int get hashCode => Object.hash(value, status);
+
+  @override
   String toString() => 'SectorTime(value: $value, status: $status)';
 }
 
@@ -72,11 +82,11 @@ class DriverRow {
     }
 
     return DriverRow(
-      driverNumber: json['driver_number'] as int,
-      position: json['position'] as int,
-      nameAcronym: json['name_acronym'] as String,
-      teamName: json['team_name'] as String,
-      teamColour: json['team_colour'] as String,
+      driverNumber: (json['driver_number'] as int?) ?? 0,
+      position: (json['position'] as int?) ?? 0,
+      nameAcronym: (json['name_acronym'] as String?) ?? '???',
+      teamName: (json['team_name'] as String?) ?? '',
+      teamColour: (json['team_colour'] as String?) ?? '888888',
       headshotUrl: json['headshot_url'] as String?,
       gapToLeader: (json['gap_to_leader'] as num?)?.toDouble(),
       interval: (json['interval'] as num?)?.toDouble(),
@@ -133,6 +143,35 @@ class DriverRow {
   }
 
   @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DriverRow &&
+          driverNumber == other.driverNumber &&
+          position == other.position &&
+          nameAcronym == other.nameAcronym &&
+          teamName == other.teamName &&
+          teamColour == other.teamColour &&
+          headshotUrl == other.headshotUrl &&
+          gapToLeader == other.gapToLeader &&
+          interval == other.interval &&
+          lastLap == other.lastLap &&
+          bestLap == other.bestLap &&
+          sector1 == other.sector1 &&
+          sector2 == other.sector2 &&
+          sector3 == other.sector3 &&
+          compound == other.compound &&
+          tyreLaps == other.tyreLaps &&
+          drsActive == other.drsActive &&
+          inPit == other.inPit;
+
+  @override
+  int get hashCode => Object.hashAll([
+        driverNumber, position, nameAcronym, teamName, teamColour,
+        headshotUrl, gapToLeader, interval, lastLap, bestLap,
+        sector1, sector2, sector3, compound, tyreLaps, drsActive, inPit,
+      ]);
+
+  @override
   String toString() => 'DriverRow(#$driverNumber $nameAcronym P$position)';
 }
 
@@ -163,6 +202,23 @@ class SessionInfo {
       trackStatus: (json['track_status'] as String?) ?? 'green',
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionInfo &&
+          sessionKey == other.sessionKey &&
+          sessionName == other.sessionName &&
+          circuitShortName == other.circuitShortName &&
+          lapNumber == other.lapNumber &&
+          totalLaps == other.totalLaps &&
+          trackStatus == other.trackStatus;
+
+  @override
+  int get hashCode => Object.hashAll([
+        sessionKey, sessionName, circuitShortName,
+        lapNumber, totalLaps, trackStatus,
+      ]);
 
   @override
   String toString() =>
@@ -199,6 +255,26 @@ class TimingState {
       msgType: (json['msg_type'] as String?) ?? 'timing_state',
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TimingState &&
+          timestamp == other.timestamp &&
+          session == other.session &&
+          msgType == other.msgType &&
+          _driversEqual(other.drivers);
+
+  bool _driversEqual(List<DriverRow> other) {
+    if (drivers.length != other.length) return false;
+    for (var i = 0; i < drivers.length; i++) {
+      if (drivers[i] != other[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hashAll([timestamp, session, msgType, ...drivers]);
 
   @override
   String toString() =>

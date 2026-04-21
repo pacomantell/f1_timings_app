@@ -114,7 +114,7 @@ async def _init_session(
                     "driver_number": int(num),
                     "name_acronym": d.get("name_acronym", str(num)),
                     "team_name": d.get("team_name", ""),
-                    "team_colour": d.get("team_colour", ""),
+                    "team_colour": d.get("team_colour", "").lstrip("#"),
                     "headshot_url": d.get("headshot_url"),
                 },
                 driver_number=int(num),
@@ -134,8 +134,11 @@ async def _poll_once(
     aggregator: StateAggregator,
     session_key: int,
     lap_cursor: dict[int, int],
-) -> None:
-    """Fetch the latest data from OpenF1 and push events to the aggregator."""
+) -> bool:
+    """Fetch the latest data from OpenF1 and push events to the aggregator.
+
+    Returns True if at least one new lap was processed this cycle.
+    """
 
     # --- Positions ---
     try:
@@ -196,6 +199,7 @@ async def _poll_once(
         logger.warning("Failed to fetch intervals for session_key=%s", session_key)
 
     # --- Laps ---
+    any_new_lap = False
     try:
         laps = await get_laps(session_key)
         # Group by driver, then emit only laps newer than cursor
@@ -210,11 +214,13 @@ async def _poll_once(
         for num, driver_laps in laps_by_driver.items():
             # Sort ascending by lap_number so we emit in order
             driver_laps.sort(key=lambda l: l.get("lap_number") or 0)
+            seen_laps: set[int] = set()  # deduplication within this poll cycle
             last_seen = lap_cursor.get(num, 0)
             for lap in driver_laps:
                 lap_num = lap.get("lap_number")
-                if lap_num is None or lap_num <= last_seen:
+                if lap_num is None or lap_num <= last_seen or lap_num in seen_laps:
                     continue
+                seen_laps.add(lap_num)
                 duration = lap.get("lap_duration")
                 # Skip laps without a recorded time (could be current in-progress lap)
                 if duration is None:
@@ -230,12 +236,12 @@ async def _poll_once(
                             "sector_1": lap.get("duration_sector_1"),
                             "sector_2": lap.get("duration_sector_2"),
                             "sector_3": lap.get("duration_sector_3"),
-                            "is_pit_out_lap": lap.get("is_pit_out_lap", False),
                         },
                         driver_number=num,
                     )
                 )
                 lap_cursor[num] = int(lap_num)
+                any_new_lap = True
     except Exception:
         logger.warning("Failed to fetch laps for session_key=%s", session_key)
 
@@ -274,6 +280,8 @@ async def _poll_once(
     except Exception:
         logger.warning("Failed to fetch stints for session_key=%s", session_key)
 
+    return any_new_lap
+
 
 async def start_openf1_poller(aggregator: StateAggregator) -> None:
     """Entry point: detect session, initialise, then poll in a tight loop."""
@@ -282,6 +290,7 @@ async def start_openf1_poller(aggregator: StateAggregator) -> None:
 
     session_key: int | None = None
     lap_cursor: dict[int, int] = {}
+    stale_polls: int = 0
 
     while True:
         # (Re-)detect session if we don't have one yet
@@ -298,10 +307,27 @@ async def start_openf1_poller(aggregator: StateAggregator) -> None:
 
             session_key = await _init_session(aggregator, session)
             lap_cursor = {}
+            stale_polls = 0
 
         try:
-            await _poll_once(aggregator, session_key, lap_cursor)
+            new_lap_processed = await _poll_once(aggregator, session_key, lap_cursor)
         except Exception:
-            logger.exception("Unexpected error in poll cycle for session_key=%s", session_key)
+            logger.exception(
+                "Unexpected error in poll cycle for session_key=%s", session_key
+            )
+            new_lap_processed = False
+
+        if new_lap_processed:
+            stale_polls = 0
+        else:
+            stale_polls += 1
+
+        if stale_polls >= 60:
+            logger.info(
+                "Session %s stale for %s polls — re-detecting session.",
+                session_key,
+                stale_polls,
+            )
+            session_key = None
 
         await asyncio.sleep(poll_interval)
