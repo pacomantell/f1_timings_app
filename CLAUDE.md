@@ -20,7 +20,12 @@ This project uses a multi-agent architecture. Each agent is defined in `.claude/
 | `backend-agent` | `.claude/agents/backend-agent.md` | FastAPI server, WebSocket hub, replay |
 | `frontend-agent` | `.claude/agents/frontend-agent.md` | Flutter app (web, Android, iOS, widgets) |
 | `ux-agent` | `.claude/agents/ux-agent.md` | UX/UI mockups, design system, specs |
+| `docs-agent` | `.claude/agents/docs-agent.md` | Technical docs — **required before every code commit** |
 | `git-agent` | `.claude/agents/git-agent.md` | Commits, branches, pull requests, tags |
+
+## Pre-commit rule
+
+`docs-agent` must run before any commit that adds or modifies code. It updates `docs/` to reflect the current state of the system. See `.claude/agents/git-agent.md` for the full table of which doc file to update for each type of change.
 
 ## Branch strategy
 
