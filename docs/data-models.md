@@ -45,66 +45,76 @@ class TimingState(BaseModel):
     msg_type: Literal["timing_state","semaphore","heartbeat"] = "timing_state"
 ```
 
-### Dart / Freezed (`frontend/lib/models/timing_state.dart`)
+### Dart (`frontend/lib/models/timing_state.dart`)
+
+Clases inmutables escritas a mano (sin code generation). Incluyen `fromJson` y `copyWith` en todas las clases.
 
 ```dart
-@freezed
-class SectorTime with _$SectorTime {
-  const factory SectorTime({
-    double? value,
-    @Default('none') String status,
-  }) = _SectorTime;
-  factory SectorTime.fromJson(Map<String, dynamic> json) => _$SectorTimeFromJson(json);
+class SectorTime {
+  final double? value;
+  final String status; // "purple" | "green" | "yellow" | "white" | "none"
+
+  const SectorTime({this.value, this.status = 'none'});
+  factory SectorTime.fromJson(Map<String, dynamic> json);
+  SectorTime copyWith({double? value, String? status});
 }
 
-@freezed
-class DriverRow with _$DriverRow {
-  const factory DriverRow({
-    required int driverNumber,
-    required int position,
-    required String nameAcronym,
-    required String teamName,
-    required String teamColour,
-    String? headshotUrl,
-    double? gapToLeader,
-    double? interval,
-    double? lastLap,
-    double? bestLap,
-    @Default(SectorTime()) SectorTime sector1,
-    @Default(SectorTime()) SectorTime sector2,
-    @Default(SectorTime()) SectorTime sector3,
-    String? compound,
-    int? tyreLaps,
-    @Default(false) bool drsActive,
-    @Default(false) bool inPit,
-  }) = _DriverRow;
-  factory DriverRow.fromJson(Map<String, dynamic> json) => _$DriverRowFromJson(json);
+class DriverRow {
+  final int driverNumber;
+  final int position;
+  final String nameAcronym;
+  final String teamName;
+  final String teamColour;   // hex sin '#', ej: "3671C6"
+  final String? headshotUrl;
+  final double? gapToLeader;
+  final double? interval;
+  final double? lastLap;
+  final double? bestLap;
+  final SectorTime sector1;
+  final SectorTime sector2;
+  final SectorTime sector3;
+  final String? compound;    // "SOFT" | "MEDIUM" | "HARD" | "INTERMEDIATE" | "WET"
+  final int? tyreLaps;
+  final bool drsActive;
+  final bool inPit;
+
+  const DriverRow({required driverNumber, required position, required nameAcronym,
+    required teamName, required teamColour, headshotUrl, gapToLeader, interval,
+    lastLap, bestLap, sector1 = const SectorTime(), sector2 = const SectorTime(),
+    sector3 = const SectorTime(), compound, tyreLaps, drsActive = false, inPit = false});
+  factory DriverRow.fromJson(Map<String, dynamic> json);
+  DriverRow copyWith({...});
 }
 
-@freezed
-class SessionInfo with _$SessionInfo {
-  const factory SessionInfo({
-    required int sessionKey,
-    required String sessionName,
-    required String circuitShortName,
-    int? lapNumber,
-    int? totalLaps,
-    @Default('green') String trackStatus,
-  }) = _SessionInfo;
-  factory SessionInfo.fromJson(Map<String, dynamic> json) => _$SessionInfoFromJson(json);
+class SessionInfo {
+  final int sessionKey;
+  final String sessionName;
+  final String circuitShortName;
+  final int? lapNumber;
+  final int? totalLaps;
+  final String trackStatus; // "green" | "yellow" | "sc" | "vsc" | "red" | "checkered"
+
+  const SessionInfo({required sessionKey, required sessionName,
+    required circuitShortName, lapNumber, totalLaps, trackStatus = 'green'});
+  factory SessionInfo.fromJson(Map<String, dynamic> json);
 }
 
-@freezed
-class TimingState with _$TimingState {
-  const factory TimingState({
-    required DateTime timestamp,
-    required SessionInfo session,
-    required List<DriverRow> drivers,
-    @Default('timing_state') String msgType,
-  }) = _TimingState;
-  factory TimingState.fromJson(Map<String, dynamic> json) => _$TimingStateFromJson(json);
+class TimingState {
+  final DateTime timestamp;
+  final SessionInfo session;
+  final List<DriverRow> drivers;
+  final String msgType;
+
+  const TimingState({required timestamp, required session,
+    required drivers, msgType = 'timing_state'});
+
+  /// Desenvuelve el envelope WebSocket: {"msg_type": ..., "payload": {...}}
+  factory TimingState.fromEnvelope(Map<String, dynamic> envelope);
+  factory TimingState.fromJson(Map<String, dynamic> json);
 }
 ```
+
+> **Nota de implementación:** las clases Dart son hand-written (no usan `@freezed` ni build_runner). No es necesario ejecutar `dart run build_runner` para los modelos de timing. Sí puede ser necesario para otros providers si se añaden en el futuro.
 
 ### Mapeo de nombres de campo (snake_case ↔ camelCase)
 

@@ -47,3 +47,6 @@ frontend/assets/fonts/*.otf
 # OS
 .DS_Store
 Thumbs.db
+
+# FastF1 local cache
+fastf1_cache/

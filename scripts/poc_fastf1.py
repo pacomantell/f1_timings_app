@@ -42,7 +42,7 @@ def main():
     print("✓ Todos los campos de TimingState presentes")
 
     print(f"\nTop 5 vueltas en {EVENT} {YEAR} {SESSION}:")
-    best = laps.pick_fastest().sort_values("LapTime").head(5)
+    best = laps.sort_values("LapTime").dropna(subset=["LapTime"]).head(5)
     for _, lap in best.iterrows():
         print(
             f"  #{int(lap['DriverNumber']):>2} {lap['Driver']}  "

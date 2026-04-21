@@ -12,35 +12,49 @@ Cliente Flutter (web/Android/iOS) conectado a servidor FastAPI via WebSocket.
 │                      CLIENTE Flutter                        │
 │                                                             │
 │  TimingTableScreen                                          │
-│       │                                                     │
+│    ├── AppBar: circuit · status dot · session · lap/total   │
+│    └── TimingTable                                          │
+│         ├── TrackStatusBanner (yellow/SC/VSC/red)           │
+│         ├── Header row                                      │
+│         └── ListView → DriverRowWidget × 20                 │
+│              ├── SectorCell × 3                             │
+│              ├── TireBadge                                  │
+│              └── DrsIndicator                               │
+│                                                             │
+│  driverRowProvider.family(driverNumber)  ← selective build  │
+│  timingStateProvider (re-export)                            │
 │  timingSocketProvider (StreamProvider<TimingState>)         │
+│    └── auto-reconnect backoff 1s→30s                        │
 │       │ WebSocket ws://localhost:8000/ws/live               │
 └───────┼─────────────────────────────────────────────────────┘
         │
-        │ JSON (TimingState)  1 msg/segundo
+        │ JSON envelope {"msg_type":..., "payload":{...}}  1Hz
         │
 ┌───────┼─────────────────────────────────────────────────────┐
 │       │              SERVIDOR FastAPI                        │
 │                                                             │
-│  WebSocket Hub /ws/live                                     │
-│       │ 1Hz rate limit (token bucket)                       │
-│  StateAggregator  ◄─── RawTimingEvent                       │
-│       │                     ▲                               │
-│  SQLite (WAL)        ┌──────┴───────┐                       │
-│                      │              │                        │
-│               OpenF1Client   SignalRIngestor                 │
-│               (Fase 1+)      (Fase 3+)                      │
+│  ConnectionManager (set de WebSockets)                      │
+│  broadcast_loop — tarea asyncio única compartida            │
+│       │ 1Hz · heartbeat cada 10s cuando no hay sesión       │
+│  StateAggregator (asyncio.Lock)                             │
+│    ├── process(RawTimingEvent) — maneja 6 event_types       │
+│    └── snapshot() → TimingState ordenado por posición       │
+│       ▲                                                     │
+│  openf1_poller — tarea asyncio                              │
+│    ├── _pick_session() — sesión más reciente del año        │
+│    ├── _init_session() → session_init + driver_init         │
+│    └── _poll_once() cada 1s:                                │
+│         position_update · interval_update                   │
+│         lap_completed · stint_update                        │
 │                                                             │
-│  ReplayPlayer ◄─── FastF1 lib (replay histórico 2018+)      │
-│  (Fase 2+)         fastf1_cache/ (50–150 MB/sesión)         │
+│  SQLite (WAL) — sessions + replay_events                    │
+│                                                             │
+│  [Fase 2] ReplayPlayer ◄─── FastF1 lib (2018+)             │
+│  [Fase 3] SignalRIngestor ◄─── livetiming.formula1.com      │
 └─────────────────────────────────────────────────────────────┘
-        │                      │
-        ▼                      ▼
-  api.openf1.org/v1    livetiming.formula1.com/signalr
-  (2023–hoy)           (solo live)
-
-  FastF1 accede a los streams oficiales de F1 almacenados
-  en los servidores de F1 (cobertura 2018–hoy, post-sesión)
+        │
+        ▼
+  api.openf1.org/v1  (2023–hoy, polling 1Hz)
 ```
 
 ## Estructura de directorios
@@ -49,74 +63,98 @@ Cliente Flutter (web/Android/iOS) conectado a servidor FastAPI via WebSocket.
 f1_timings_app/
 ├── backend/
 │   ├── main.py                    # FastAPI app, lifespan, CORS, routers
-│   ├── config.py                  # Settings via pydantic-settings
+│   ├── config.py                  # Settings via pydantic-settings (.env)
 │   ├── models/
 │   │   ├── timing_state.py        # Contrato central: TimingState, DriverRow, etc.
-│   │   └── raw_event.py           # RawTimingEvent (interfaz entre ingestores y aggregator)
+│   │   └── raw_event.py           # RawTimingEvent (bus entre ingestores y aggregator)
 │   ├── db/
 │   │   ├── database.py            # aiosqlite, WAL mode, init_db()
 │   │   └── tables.sql             # DDL: sessions, replay_events
 │   ├── ingestors/
-│   │   ├── openf1_client.py       # HTTP async + backoff exponencial
-│   │   ├── signalr_ingestor.py    # fastf1.livetiming wrapper (Fase 3)
-│   │   └── replay_ingestor.py     # Carga masiva histórica (Fase 2)
+│   │   ├── openf1_client.py       # HTTP async + backoff (Fase 1, en uso)
+│   │   ├── signalr_ingestor.py    # fastf1.livetiming wrapper (Fase 3, stub)
+│   │   └── replay_ingestor.py     # Carga masiva histórica vía FastF1 (Fase 2, stub)
 │   ├── services/
-│   │   └── state_aggregator.py    # Acumula eventos → produce TimingState
+│   │   ├── state_aggregator.py    # Acumula eventos → produce TimingState (en uso)
+│   │   └── openf1_poller.py       # Loop de polling OpenF1 (en uso)
 │   └── routers/
 │       ├── sessions.py            # GET /api/sessions
-│       └── websocket.py           # WS /ws/live
+│       └── websocket.py           # WS /ws/live + ConnectionManager + broadcast_loop
 ├── frontend/
 │   └── lib/
 │       ├── main.dart              # ProviderScope entry point
-│       ├── app.dart               # MaterialApp.router
+│       ├── app.dart               # MaterialApp.router + GoRouter
 │       ├── core/
 │       │   ├── theme/             # AppColors, AppTextStyles, TireColors
-│       │   ├── router/            # GoRouter
-│       │   └── websocket/         # timingSocketProvider
-│       ├── models/                # Freezed mirrors de modelos Pydantic
-│       ├── providers/             # Riverpod providers
-│       └── screens/               # Pantallas Flutter
+│       │   ├── router/            # GoRouter config
+│       │   └── websocket/
+│       │       └── timing_socket.dart   # timingSocketProvider (backoff 1s→30s)
+│       ├── models/
+│       │   └── timing_state.dart        # Clases Dart hand-written (sin Freezed)
+│       ├── providers/
+│       │   └── timing_state_provider.dart  # timingStateProvider + driverRowProvider
+│       └── screens/
+│           └── timing_table/
+│               ├── timing_table_screen.dart  # Scaffold + AppBar condicional
+│               ├── timing_table.dart         # Banner + header + ListView
+│               ├── driver_row_widget.dart    # ConsumerWidget por piloto
+│               ├── sector_cell.dart          # Celda de tiempo de sector con color
+│               ├── tire_badge.dart           # Compuesto + vueltas con color Pirelli
+│               ├── drs_indicator.dart        # Píldora DRS activo/inactivo
+│               └── track_status_banner.dart  # Banner ancho completo (SC/VSC/rojo)
 ├── scripts/
-│   ├── poc_openf1.py              # Verifica conexión OpenF1
-│   └── poc_signalr.py             # Verifica conexión SignalR (solo en sesión viva)
+│   ├── poc_openf1.py              # Verifica conexión OpenF1 REST
+│   ├── poc_fastf1.py              # Verifica FastF1 histórico (descarga ~50-150 MB)
+│   └── poc_signalr.py             # Verifica SignalR (solo en sesión viva)
+├── fastf1_cache/                  # Cache local de FastF1 (generado, no en git)
 └── docs/                          # Esta documentación
 ```
 
-## Flujo de datos (Fase 1+)
+## Flujo de datos (Fase 1 — implementado)
 
 ```
-OpenF1 REST API
+api.openf1.org/v1
     │
-    ▼ polling cada 1s
-OpenF1Client.get_intervals() / get_laps() / get_stints()
-    │
-    ▼ normalización
-RawTimingEvent(source="openf1", event_type="interval", ...)
-    │
+    ▼ startup: _pick_session() → sesión más reciente del año
+openf1_poller._init_session()
+    │ emite: session_init + driver_init × 20
     ▼
-StateAggregator.process(event)
-    │  acumula en memoria: dict[driver_number → DriverRow]
+    ▼ loop cada ~1s: _poll_once()
+    │   get_position()   → position_update × N
+    │   get_intervals()  → interval_update × N
+    │   get_laps()       → lap_completed × N  (solo laps nuevos; cursor por piloto)
+    │   get_stints()     → stint_update × N   (solo stint activo, lap_end is None)
+    │
+    ▼ normalización a RawTimingEvent(source="openf1", ...)
+StateAggregator.process(event)   [asyncio.Lock]
+    │  dict[driver_number → DriverRow] en memoria
+    │  lógica de color de sector:
+    │    purple = ≤ session best · green = personal best · yellow = más lento
     ▼
-StateAggregator.snapshot() → TimingState
+StateAggregator.snapshot() → TimingState (sorted by position)
     │
-    ▼ cada 1 segundo (token bucket)
-WebSocket Hub → broadcast a todos los clientes conectados
-    │
-    ▼ JSON
-Flutter timingSocketProvider → StreamProvider<TimingState>
-    │
-    ▼ rebuild acotado por driverRowProvider.family(driverNumber)
-DriverRow widget (solo reconstruye la fila que cambia)
+    ▼ broadcast_loop — tarea asyncio, cada 1s
+ConnectionManager.broadcast(JSON envelope)
+    │  {"msg_type": "timing_state", "payload": {...}}
+    │  Si no hay sesión: heartbeat cada 10s
+    ▼ WebSocket ws://host:8000/ws/live
+timingSocketProvider (StreamProvider<TimingState>)
+    │  filtra heartbeats; reconecta con backoff 1s→30s
+    ▼
+driverRowProvider.family(driverNumber)
+    │  extrae una fila del estado global → rebuild selectivo
+    ▼
+DriverRowWidget (solo reconstruye la fila del piloto que cambia)
 ```
 
-## Flujo de datos — Replay histórico
+## Flujo de datos — Replay histórico (Fase 2, pendiente)
 
 ```
 FastF1.get_session(year, event, session_name)
     │ descarga y cachea datos en fastf1_cache/
     ▼
 replay_ingestor.load_session() → list[ReplayEvent]
-    │ eventos ordenados por offset_ms (lap_completed, pit_in, pit_out)
+    │ eventos ordenados por offset_ms
     ▼
 ReplayPlayer (Fase 2)
     │ sleep(delta_ms / speed_multiplier) entre eventos
