@@ -47,7 +47,7 @@ class TimingState(BaseModel):
 
 ### Dart (`frontend/lib/models/timing_state.dart`)
 
-Clases inmutables escritas a mano (sin code generation). Incluyen `fromJson` y `copyWith` en todas las clases.
+Clases inmutables escritas a mano (sin code generation). Incluyen `fromJson`, `copyWith`, `==` y `hashCode` en todas las clases. La comparación por valor es necesaria para que Riverpod detecte correctamente cuándo el estado ha cambiado y evite rebuilds innecesarios (ver ADR 006).
 
 ```dart
 class SectorTime {
@@ -148,11 +148,17 @@ Interfaz interna entre ingestores y StateAggregator. No se expone al cliente.
 ```python
 class RawTimingEvent(BaseModel):
     source: Literal["openf1", "signalr", "replay"]
-    event_type: str          # "interval", "lap", "stint", "position", "race_control"
+    event_type: str          # valores en uso (Fase 1):
+                             #   "session_init"   — metadata de sesión
+                             #   "driver_init"    — datos fijos de piloto
+                             #   "position_update"— posición en pista
+                             #   "interval_update"— gap al líder e intervalo
+                             #   "lap_completed"  — vuelta completada con sectores
+                             #   "stint_update"   — compuesto y vida del neumático
     session_key: int
     driver_number: int | None = None
     timestamp: datetime
-    payload: dict[str, Any]  # datos crudos del endpoint OpenF1 o mensaje SignalR
+    payload: dict[str, Any]  # datos normalizados del ingestor
 ```
 
 ---

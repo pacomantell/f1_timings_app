@@ -24,8 +24,10 @@ Cliente Flutter (web/Android/iOS) conectado a servidor FastAPI via WebSocket.
 │  driverRowProvider.family(driverNumber)  ← selective build  │
 │  timingStateProvider (re-export)                            │
 │  timingSocketProvider (StreamProvider<TimingState>)         │
-│    └── auto-reconnect backoff 1s→30s                        │
-│       │ WebSocket ws://localhost:8000/ws/live               │
+│    ├── clean close → reconexión rápida 1s (sin backoff)     │
+│    └── error → backoff exponencial 1s→30s                   │
+│       │ ws://localhost:8000/ws/live (dev)                   │
+│       │ wss://<host>/ws/live  (--dart-define=WS_URL=wss://) │
 └───────┼─────────────────────────────────────────────────────┘
         │
         │ JSON envelope {"msg_type":..., "payload":{...}}  1Hz
@@ -43,9 +45,10 @@ Cliente Flutter (web/Android/iOS) conectado a servidor FastAPI via WebSocket.
 │  openf1_poller — tarea asyncio                              │
 │    ├── _pick_session() — sesión más reciente del año        │
 │    ├── _init_session() → session_init + driver_init         │
-│    └── _poll_once() cada 1s:                                │
-│         position_update · interval_update                   │
-│         lap_completed · stint_update                        │
+│    ├── _poll_once() cada 5s (openf1_poll_interval_s) →bool  │
+│    │    position_update · interval_update                   │
+│    │    lap_completed · stint_update                        │
+│    └── staleness: 60 polls sin vueltas (~5min) → re-detect  │
 │                                                             │
 │  SQLite (WAL) — sessions + replay_events                    │
 │                                                             │
@@ -54,7 +57,7 @@ Cliente Flutter (web/Android/iOS) conectado a servidor FastAPI via WebSocket.
 └─────────────────────────────────────────────────────────────┘
         │
         ▼
-  api.openf1.org/v1  (2023–hoy, polling 1Hz)
+  api.openf1.org/v1  (2023–hoy, polling ~0.2Hz / 5s)
 ```
 
 ## Estructura de directorios
@@ -119,11 +122,15 @@ api.openf1.org/v1
 openf1_poller._init_session()
     │ emite: session_init + driver_init × 20
     ▼
-    ▼ loop cada ~1s: _poll_once()
-    │   get_position()   → position_update × N
-    │   get_intervals()  → interval_update × N
-    │   get_laps()       → lap_completed × N  (solo laps nuevos; cursor por piloto)
-    │   get_stints()     → stint_update × N   (solo stint activo, lap_end is None)
+    ▼ loop cada 5s (openf1_poll_interval_s): _poll_once() → bool
+    │   get_position()   → position_update × N   (incremental, date_after cursor)
+    │   get_intervals()  → interval_update × N   (incremental, date_after cursor)
+    │   get_laps()       → lap_completed × N     (cursor por piloto; dedup intra-ciclo)
+    │   get_stints()     → stint_update × N      (solo stint activo, lap_end is None)
+    │   devuelve True si al menos un evento nuevo fue procesado
+    │
+    │   stale_polls++ si False · stale_polls=0 si True
+    │   stale_polls ≥ 60 (~5 min) → session_key = None → re-detect sesión
     │
     ▼ normalización a RawTimingEvent(source="openf1", ...)
 StateAggregator.process(event)   [asyncio.Lock]
@@ -139,7 +146,9 @@ ConnectionManager.broadcast(JSON envelope)
     │  Si no hay sesión: heartbeat cada 10s
     ▼ WebSocket ws://host:8000/ws/live
 timingSocketProvider (StreamProvider<TimingState>)
-    │  filtra heartbeats; reconecta con backoff 1s→30s
+    │  filtra heartbeats
+    │  cierre limpio (onDone) → reconexión fija 1s sin incrementar backoff
+    │  error de red (onError) → backoff exponencial 1s→2s→…→30s
     ▼
 driverRowProvider.family(driverNumber)
     │  extrae una fila del estado global → rebuild selectivo
@@ -170,6 +179,18 @@ WebSocket /ws/replay/{session_key} → cliente Flutter
 | OpenF1     | 2023–hoy   | Sí           | Live timing (Fase 1)       |
 | F1 SignalR | Solo live  | Sí           | Live timing oficial (F3)   |
 | Jolpica    | 1996–hoy   | No           | No usado (sin sectores)    |
+
+## Configuración del backend (`backend/config.py`)
+
+Cargada automáticamente desde `.env` si existe. Todas las claves son opcionales con los valores por defecto indicados.
+
+| Variable | Tipo | Default | Descripción |
+|----------|------|---------|-------------|
+| `openf1_base_url` | str | `https://api.openf1.org/v1` | Base URL de la API OpenF1 |
+| `ws_rate_limit_hz` | float | `1.0` | Frecuencia de broadcast WebSocket (Hz) |
+| `openf1_poll_interval_s` | float | `5.0` | Intervalo entre ciclos de polling OpenF1 (segundos) |
+| `sqlite_db_path` | str | `f1_timing.db` | Ruta al archivo SQLite |
+| `log_level` | str | `INFO` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
 ## Decisiones de arquitectura
 

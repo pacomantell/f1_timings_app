@@ -121,8 +121,11 @@ Todos los mensajes del servidor siguen el mismo envelope. El cliente debe leer `
 
 **Comportamiento del cliente:**
 - El cliente Flutter filtra mensajes `heartbeat` silenciosamente; solo emite `TimingState` al stream Riverpod.
-- Reconexión automática con backoff exponencial: 1s → 2s → 4s → … → 30s (máximo).
+- Reconexión diferenciada según el tipo de cierre:
+  - Cierre limpio del servidor (`onDone`): reconexión fija de 1s sin incrementar el backoff. Cubre reinicios controlados del servidor.
+  - Error de red o protocolo (`onError`): backoff exponencial 1s → 2s → 4s → … → 30s (máximo).
 - El cliente no envía mensajes al servidor en Fase 1 (conexión unidireccional).
+- La URL WebSocket se resuelve en tiempo de compilación: `--dart-define=WS_URL=wss://...` para producción HTTPS; `ws://localhost:8000/ws/live` como fallback de desarrollo.
 
 **Valores de `track_status`:**
 

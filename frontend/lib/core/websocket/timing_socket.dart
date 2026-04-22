@@ -11,7 +11,6 @@ const _wsUrlOverride = String.fromEnvironment('WS_URL', defaultValue: '');
 
 String get _wsUrl {
   if (_wsUrlOverride.isNotEmpty) return _wsUrlOverride;
-  // Default for local development only.
   return 'ws://localhost:8000/ws/live';
 }
 
@@ -28,15 +27,44 @@ final timingSocketProvider = StreamProvider<TimingState>((ref) {
   StreamSubscription<dynamic>? sub;
   Timer? reconnectTimer;
   bool disposed = false;
-  int retryDelay = 1; // seconds — used only for error back-off
+  int retryDelay = 1;
 
-  void connect() {
+  // Use late variables so mutually recursive closures can reference each other.
+  late void Function() connect;
+  late void Function() scheduleReconnect;
+  late void Function() scheduleReconnectQuick;
+
+  scheduleReconnect = () {
+    if (disposed) return;
+    sub?.cancel();
+    channel?.sink.close();
+    reconnectTimer?.cancel();
+    reconnectTimer = Timer(Duration(seconds: retryDelay), () {
+      if (!disposed) {
+        retryDelay = (retryDelay * 2).clamp(1, 30);
+        connect();
+      }
+    });
+  };
+
+  // Fast reconnect (1 s) for clean server-initiated closes.
+  scheduleReconnectQuick = () {
+    if (disposed) return;
+    sub?.cancel();
+    channel?.sink.close();
+    reconnectTimer?.cancel();
+    reconnectTimer = Timer(const Duration(seconds: 1), () {
+      if (!disposed) connect();
+    });
+  };
+
+  connect = () {
     if (disposed) return;
 
     try {
       channel = WebSocketChannel.connect(Uri.parse(_wsUrl));
     } catch (_) {
-      _scheduleReconnect();
+      scheduleReconnect();
       return;
     }
 
@@ -49,44 +77,15 @@ final timingSocketProvider = StreamProvider<TimingState>((ref) {
           if (msgType == 'timing_state') {
             final state = TimingState.fromEnvelope(map);
             controller.add(state);
-            retryDelay = 1; // reset back-off on successful message
+            retryDelay = 1;
           }
-          // heartbeat messages are silently ignored
-        } catch (_) {
-          // malformed JSON — ignore individual message
-        }
+        } catch (_) {}
       },
-      onError: (_) => _scheduleReconnect(),
-      onDone: _scheduleReconnectQuick,
+      onError: (_) => scheduleReconnect(),
+      onDone: scheduleReconnectQuick,
       cancelOnError: false,
     );
-  }
-
-  // Exponential back-off for network / protocol errors.
-  void _scheduleReconnect() {
-    if (disposed) return;
-    sub?.cancel();
-    channel?.sink.close();
-    reconnectTimer?.cancel();
-    reconnectTimer = Timer(Duration(seconds: retryDelay), () {
-      if (!disposed) {
-        retryDelay = (retryDelay * 2).clamp(1, 30);
-        connect();
-      }
-    });
-  }
-
-  // Fast reconnect (1 s) for clean server-initiated closes.
-  // Does not double retryDelay so the next error back-off still starts at 1 s.
-  void _scheduleReconnectQuick() {
-    if (disposed) return;
-    sub?.cancel();
-    channel?.sink.close();
-    reconnectTimer?.cancel();
-    reconnectTimer = Timer(const Duration(seconds: 1), () {
-      if (!disposed) connect();
-    });
-  }
+  };
 
   connect();
 

@@ -5,9 +5,11 @@ from __future__ import annotations
 Responsibilities:
 - Detect the most recent live/ongoing session for the current year.
 - Emit session_init and driver_init events once on startup.
-- Poll OpenF1 every (1 / ws_rate_limit_hz) seconds for position, intervals,
+- Poll OpenF1 every openf1_poll_interval_s seconds for position, intervals,
   laps and stints, emitting the appropriate RawTimingEvent to StateAggregator.
 - Maintain per-driver lap cursors so lap_completed is never emitted twice.
+- Handle 404 (no data yet) gracefully — returns [] without retrying.
+- Handle 429 (rate limited) by pausing all polling for Retry-After seconds.
 """
 
 import asyncio
@@ -16,6 +18,7 @@ from datetime import datetime, timezone
 
 from backend.config import settings
 from backend.ingestors.openf1_client import (
+    RateLimitError,
     get_sessions,
     get_drivers,
     get_intervals,
@@ -28,7 +31,6 @@ from backend.services.state_aggregator import StateAggregator
 
 logger = logging.getLogger(__name__)
 
-# How long to wait before retrying when no session is found (seconds)
 _NO_SESSION_RETRY_INTERVAL = 30.0
 
 
@@ -49,7 +51,12 @@ def _make_event(
 
 
 async def _pick_session(year: int) -> dict | None:
-    """Return the most recent session for the given year, or None."""
+    """Return the most recent active or imminent session, or None.
+
+    A session is considered active if it started in the last 6 hours
+    (covers the longest race/qualifying). Sessions that ended more than
+    6 hours ago are skipped so we don't hammer dead endpoints.
+    """
     try:
         sessions = await get_sessions(year)
     except Exception:
@@ -59,18 +66,34 @@ async def _pick_session(year: int) -> dict | None:
     if not sessions:
         return None
 
-    # Prefer the session whose date_start is closest to now from the past.
-    # OpenF1 includes sessions for the whole calendar year; we want the
-    # latest one that has already started.
-    now_str = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
+    now_str = now.isoformat()
 
     started = [s for s in sessions if s.get("date_start", "") <= now_str]
     if not started:
-        # Fallback: just the latest by date_start regardless
         started = sessions
 
     started.sort(key=lambda s: s.get("date_start", ""), reverse=True)
-    return started[0]
+    best = started[0]
+
+    # If the most recent session started more than 6 hours ago and has no
+    # date_end (or date_end is in the past), treat it as finished — no live data.
+    date_start_str = best.get("date_start", "")
+    if date_start_str:
+        try:
+            from datetime import timedelta
+            date_start = datetime.fromisoformat(date_start_str.replace("Z", "+00:00"))
+            if (now - date_start) > timedelta(hours=6):
+                logger.info(
+                    "Most recent session key=%s started >6h ago (%s) — no live data expected.",
+                    best.get("session_key"),
+                    date_start_str,
+                )
+                return None
+        except ValueError:
+            pass
+
+    return best
 
 
 async def _init_session(
@@ -130,20 +153,25 @@ async def _init_session(
     return session_key
 
 
+_INTER_REQUEST_DELAY = 0.2  # seconds between consecutive endpoint calls
+
+
 async def _poll_once(
     aggregator: StateAggregator,
     session_key: int,
     lap_cursor: dict[int, int],
+    date_cursors: dict[str, str],
 ) -> bool:
     """Fetch the latest data from OpenF1 and push events to the aggregator.
 
-    Returns True if at least one new lap was processed this cycle.
+    Returns True if at least one new event was processed this cycle.
+    date_cursors tracks the latest 'date' seen per endpoint to filter incremental data.
     """
+    any_new = False
 
     # --- Positions ---
     try:
-        positions = await get_position(session_key)
-        # OpenF1 returns one entry per driver per timestamp; take the latest per driver.
+        positions = await get_position(session_key, date_after=date_cursors.get("position"))
         latest_pos: dict[int, dict] = {}
         for entry in positions:
             num = entry.get("driver_number")
@@ -153,6 +181,10 @@ async def _poll_once(
             existing = latest_pos.get(num)
             if existing is None or entry.get("date", "") >= existing.get("date", ""):
                 latest_pos[num] = entry
+            # Track the latest date seen for incremental polling
+            entry_date = entry.get("date", "")
+            if entry_date > date_cursors.get("position", ""):
+                date_cursors["position"] = entry_date
 
         for num, entry in latest_pos.items():
             pos = entry.get("position")
@@ -165,13 +197,17 @@ async def _poll_once(
                         driver_number=num,
                     )
                 )
+                any_new = True
+    except RateLimitError:
+        raise
     except Exception:
         logger.warning("Failed to fetch positions for session_key=%s", session_key)
 
+    await asyncio.sleep(_INTER_REQUEST_DELAY)
+
     # --- Intervals ---
     try:
-        intervals = await get_intervals(session_key)
-        # Latest entry per driver
+        intervals = await get_intervals(session_key, date_after=date_cursors.get("intervals"))
         latest_interval: dict[int, dict] = {}
         for entry in intervals:
             num = entry.get("driver_number")
@@ -181,6 +217,9 @@ async def _poll_once(
             existing = latest_interval.get(num)
             if existing is None or entry.get("date", "") >= existing.get("date", ""):
                 latest_interval[num] = entry
+            entry_date = entry.get("date", "")
+            if entry_date > date_cursors.get("intervals", ""):
+                date_cursors["intervals"] = entry_date
 
         for num, entry in latest_interval.items():
             await aggregator.process(
@@ -195,14 +234,17 @@ async def _poll_once(
                     driver_number=num,
                 )
             )
+            any_new = True
+    except RateLimitError:
+        raise
     except Exception:
         logger.warning("Failed to fetch intervals for session_key=%s", session_key)
 
+    await asyncio.sleep(_INTER_REQUEST_DELAY)
+
     # --- Laps ---
-    any_new_lap = False
     try:
-        laps = await get_laps(session_key)
-        # Group by driver, then emit only laps newer than cursor
+        laps = await get_laps(session_key, date_after=date_cursors.get("laps"))
         laps_by_driver: dict[int, list[dict]] = {}
         for lap in laps:
             num = lap.get("driver_number")
@@ -210,11 +252,13 @@ async def _poll_once(
                 continue
             num = int(num)
             laps_by_driver.setdefault(num, []).append(lap)
+            lap_date = lap.get("date_start", "")
+            if lap_date > date_cursors.get("laps", ""):
+                date_cursors["laps"] = lap_date
 
         for num, driver_laps in laps_by_driver.items():
-            # Sort ascending by lap_number so we emit in order
             driver_laps.sort(key=lambda l: l.get("lap_number") or 0)
-            seen_laps: set[int] = set()  # deduplication within this poll cycle
+            seen_laps: set[int] = set()
             last_seen = lap_cursor.get(num, 0)
             for lap in driver_laps:
                 lap_num = lap.get("lap_number")
@@ -222,7 +266,6 @@ async def _poll_once(
                     continue
                 seen_laps.add(lap_num)
                 duration = lap.get("lap_duration")
-                # Skip laps without a recorded time (could be current in-progress lap)
                 if duration is None:
                     continue
                 await aggregator.process(
@@ -241,14 +284,17 @@ async def _poll_once(
                     )
                 )
                 lap_cursor[num] = int(lap_num)
-                any_new_lap = True
+                any_new = True
+    except RateLimitError:
+        raise
     except Exception:
         logger.warning("Failed to fetch laps for session_key=%s", session_key)
+
+    await asyncio.sleep(_INTER_REQUEST_DELAY)
 
     # --- Stints ---
     try:
         stints = await get_stints(session_key)
-        # Only care about the active stint (lap_end is None)
         active_stints: dict[int, dict] = {}
         for stint in stints:
             num = stint.get("driver_number")
@@ -261,8 +307,6 @@ async def _poll_once(
         for num, stint in active_stints.items():
             tyre_age = stint.get("tyre_age_at_start") or 0
             lap_start = stint.get("lap_start") or 0
-            # tyre_life = laps completed on this set so far (approximate)
-            # We don't have the current lap from stints alone; use lap_cursor as proxy
             laps_on_tyre = lap_cursor.get(num, 0) - int(lap_start) + int(tyre_age)
             await aggregator.process(
                 _make_event(
@@ -277,23 +321,26 @@ async def _poll_once(
                     driver_number=num,
                 )
             )
+            any_new = True
+    except RateLimitError:
+        raise
     except Exception:
         logger.warning("Failed to fetch stints for session_key=%s", session_key)
 
-    return any_new_lap
+    return any_new
 
 
 async def start_openf1_poller(aggregator: StateAggregator) -> None:
-    """Entry point: detect session, initialise, then poll in a tight loop."""
-    poll_interval = 1.0 / settings.ws_rate_limit_hz
+    """Entry point: detect session, initialise, then poll in a loop."""
+    poll_interval = settings.openf1_poll_interval_s
     year = datetime.now(timezone.utc).year
 
     session_key: int | None = None
     lap_cursor: dict[int, int] = {}
+    date_cursors: dict[str, str] = {}
     stale_polls: int = 0
 
     while True:
-        # (Re-)detect session if we don't have one yet
         if session_key is None:
             session = await _pick_session(year)
             if session is None:
@@ -307,21 +354,27 @@ async def start_openf1_poller(aggregator: StateAggregator) -> None:
 
             session_key = await _init_session(aggregator, session)
             lap_cursor = {}
+            date_cursors = {}
             stale_polls = 0
 
         try:
-            new_lap_processed = await _poll_once(aggregator, session_key, lap_cursor)
+            any_new = await _poll_once(aggregator, session_key, lap_cursor, date_cursors)
+        except RateLimitError as e:
+            logger.warning("Rate limited — pausing poller for %.0fs", e.retry_after)
+            await asyncio.sleep(e.retry_after)
+            continue
         except Exception:
             logger.exception(
                 "Unexpected error in poll cycle for session_key=%s", session_key
             )
-            new_lap_processed = False
+            any_new = False
 
-        if new_lap_processed:
+        if any_new:
             stale_polls = 0
         else:
             stale_polls += 1
 
+        # After 60 empty polls (~5 min at 5s interval) assume session ended
         if stale_polls >= 60:
             logger.info(
                 "Session %s stale for %s polls — re-detecting session.",

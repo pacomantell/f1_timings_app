@@ -13,6 +13,7 @@ from backend.routers import sessions, websocket as ws_router
 from backend.routers.websocket import broadcast_loop, manager
 from backend.services.state_aggregator import StateAggregator
 from backend.services.openf1_poller import start_openf1_poller
+from backend.ingestors.openf1_client import close_client
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -44,9 +45,9 @@ async def lifespan(app: FastAPI):
     )
 
     logger.info(
-        "F1 Timing backend started — broadcast@%.1fHz, poller@%.1fHz",
+        "F1 Timing backend started — broadcast@%.1fHz, poller@%.1fs",
         settings.ws_rate_limit_hz,
-        settings.ws_rate_limit_hz,
+        settings.openf1_poll_interval_s,
     )
 
     yield
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(poller_task, broadcast_task, return_exceptions=True)
     except Exception:
         pass
+    await close_client()
     logger.info("F1 Timing backend shut down cleanly.")
 
 
